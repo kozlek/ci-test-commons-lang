@@ -1,0 +1,89 @@
+name: mergify ci test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  as-is:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run the tests
+        run: |
+          mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
+      - name: Count the framework's reports
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import collections, pathlib, xml.etree.ElementTree as ElementTree
+
+          modules = collections.Counter()
+          skipped = failed = files = 0
+          for path in pathlib.Path(".").glob("**/TEST-*.xml"):
+              parts = path.parts
+              if "surefire-reports" not in parts and "test-results" not in parts:
+                  continue
+              files += 1
+              cut = next(i for i, part in enumerate(parts) if part in ("target", "build"))
+              for case in ElementTree.parse(path).iter("testcase"):
+                  modules["/".join(parts[:cut]) or "."] += 1
+                  skipped += case.find("skipped") is not None
+                  failed += case.find("failure") is not None or case.find("error") is not None
+          for module, count in sorted(modules.items()):
+              print(f"framework report of {module}: {count}")
+          total = sum(modules.values())
+          print(f"framework reports: {total} tests, {skipped} skipped, {failed} failed, in {files} files")
+          EOF
+
+  mergify-ci-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: Mergifyio/setup-cli@v1
+        with:
+          mergify_cli_version: "2026.12.21"
+      - name: Run the tests
+        run: |
+          mergify ci test -- mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
+      - name: Count the framework's reports
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import collections, pathlib, xml.etree.ElementTree as ElementTree
+
+          modules = collections.Counter()
+          skipped = failed = files = 0
+          for path in pathlib.Path(".").glob("**/TEST-*.xml"):
+              parts = path.parts
+              if "surefire-reports" not in parts and "test-results" not in parts:
+                  continue
+              files += 1
+              cut = next(i for i, part in enumerate(parts) if part in ("target", "build"))
+              for case in ElementTree.parse(path).iter("testcase"):
+                  modules["/".join(parts[:cut]) or "."] += 1
+                  skipped += case.find("skipped") is not None
+                  failed += case.find("failure") is not None or case.find("error") is not None
+          for module, count in sorted(modules.items()):
+              print(f"framework report of {module}: {count}")
+          total = sum(modules.values())
+          print(f"framework reports: {total} tests, {skipped} skipped, {failed} failed, in {files} files")
+          EOF
