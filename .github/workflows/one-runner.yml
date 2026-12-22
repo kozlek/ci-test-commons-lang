@@ -1,0 +1,82 @@
+name: as is and through mergify on one runner
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  alternate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MAVEN_OPTS: -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss.SSS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: Mergifyio/setup-cli@v1
+        with:
+          mergify_cli_version: "2026.12.25"
+      - name: Warm up, untimed
+        run: |
+          mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
+      - name: Run the tests as is and through mergify, three times each
+        run: |
+          cat > "$RUNNER_TEMP/measure.py" <<'EOF'
+          import datetime, pathlib, re, sys, xml.etree.ElementTree as ElementTree
+
+          log = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          stamp = re.compile(r"^(\d\d:\d\d:\d\d\.\d{3}) \[INFO\] --- (\S+)")
+          surefire = 0.0
+          start = None
+          for line in log:
+              match = stamp.match(line)
+              if not match:
+                  continue
+              moment = datetime.datetime.strptime(match.group(1), "%H:%M:%S.%f")
+              if start is not None:
+                  surefire += (moment - start).total_seconds() % 86400
+                  start = None
+              if match.group(2).startswith("surefire:"):
+                  start = moment
+          tests = sum(
+              1
+              for path in pathlib.Path(".").glob("**/surefire-reports/TEST-*.xml")
+              for _ in ElementTree.parse(path).iter("testcase")
+          )
+          print(f"{surefire:.0f} {tests}")
+          EOF
+          set +e
+          command=(mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all)
+          rows=()
+          failed=0
+          i=0
+          for way in as-is mergify mergify as-is as-is mergify; do
+            i=$((i + 1))
+            if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
+            echo "::group::run $i, $way"
+            start=$(date +%s.%N)
+            "${run[@]}" 2>&1 | tee "$RUNNER_TEMP/run-$i.log"
+            status=${PIPESTATUS[0]}
+            end=$(date +%s.%N)
+            echo "::endgroup::"
+            read -r surefire tests < <(python3 "$RUNNER_TEMP/measure.py" "$RUNNER_TEMP/run-$i.log")
+            step=$(python3 -c "print(f'{$end - $start:.0f}')")
+            rows+=("| $i | $way | $step s | $surefire s | $tests | $status |")
+            echo "run $i, $way: step $step s, surefire $surefire s, $tests tests, exit $status"
+            [ "$status" = 0 ] || failed=1
+          done
+          {
+            echo "| Run | Way | Step | Surefire | Tests | Exit |"
+            echo "| -- | -- | -- | -- | -- | -- |"
+            printf '%s\n' "${rows[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
