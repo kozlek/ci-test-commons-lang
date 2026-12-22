@@ -28,12 +28,18 @@ jobs:
           nproc
           lscpu | grep -E "Model name|^CPU\\(s\\)|Thread|Hypervisor"
           free -m
-      - name: Time a write to a pipe whose reader wakes for each line
-        run: python3 .github/profile/pipe.py
+      - name: Fetch async-profiler and let it read the CPU's counters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo async-profiler/async-profiler --pattern '*-linux-x64.tar.gz' --dir "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/async-profiler"
+          tar -xzf "$RUNNER_TEMP"/async-profiler-*-linux-x64.tar.gz -C "$RUNNER_TEMP/async-profiler" --strip-components=1
+          sudo sysctl -w kernel.perf_event_paranoid=1 kernel.kptr_restrict=0
       - name: Warm up, untimed
         run: |
           mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
-      - name: Sample the tests as is and through mergify, three pairs
+      - name: Profile the tests' CPU as is and through mergify, two pairs
         run: |
           cat > "$RUNNER_TEMP/measure.py" <<'EOF'
           import datetime, pathlib, re, sys, xml.etree.ElementTree as ElementTree
@@ -62,9 +68,10 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/profiles"
           i=0
-          for way in as-is mergify mergify as-is as-is mergify; do
+          for way in as-is mergify mergify as-is; do
             i=$((i + 1))
-            command=(mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test)
+            command=(mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
+              "-DsystemProperties=-agentpath:$RUNNER_TEMP/async-profiler/lib/libasyncProfiler.so=start,event=cpu,interval=1ms,threads,ann,collapsed,file=$RUNNER_TEMP/profiles/run-$i.collapsed")
             if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
             rm -f "$RUNNER_TEMP/stop"
             python3 .github/profile/sample.py "$RUNNER_TEMP/profiles/run-$i.json" "$RUNNER_TEMP/stop" &
