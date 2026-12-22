@@ -28,10 +28,12 @@ jobs:
           nproc
           lscpu | grep -E "Model name|^CPU\\(s\\)|Thread|Hypervisor"
           free -m
+      - name: Time a write to a pipe whose reader wakes for each line
+        run: python3 .github/profile/pipe.py
       - name: Warm up, untimed
         run: |
           mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
-      - name: Sample and record the tests as is and through mergify, six pairs
+      - name: Sample the tests as is and through mergify, three pairs
         run: |
           cat > "$RUNNER_TEMP/measure.py" <<'EOF'
           import datetime, pathlib, re, sys, xml.etree.ElementTree as ElementTree
@@ -60,10 +62,9 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/profiles"
           i=0
-          for way in as-is mergify mergify as-is as-is mergify mergify as-is as-is mergify mergify as-is; do
+          for way in as-is mergify mergify as-is as-is mergify; do
             i=$((i + 1))
-            command=(mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
-              "-DsystemProperties=-XX:StartFlightRecording=filename=$RUNNER_TEMP/profiles/run-$i.jfr,settings=profile,dumponexit=true")
+            command=(mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test)
             if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
             rm -f "$RUNNER_TEMP/stop"
             python3 .github/profile/sample.py "$RUNNER_TEMP/profiles/run-$i.json" "$RUNNER_TEMP/stop" &

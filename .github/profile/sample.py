@@ -49,8 +49,10 @@ while not os.path.exists(stop):
         for tid in tids:
             try:
                 with open(f"/proc/{pid}/task/{tid}/stat") as stat:
-                    comm = stat.read()
-                comm = comm[comm.index("(") + 1 : comm.rindex(")")]
+                    raw = stat.read()
+                comm = raw[raw.index("(") + 1 : raw.rindex(")")]
+                fields_after = raw[raw.rindex(")") + 2 :].split()
+                user_ticks, system_ticks = int(fields_after[11]), int(fields_after[12])
                 with open(f"/proc/{pid}/task/{tid}/schedstat") as schedstat:
                     on_cpu, waited, slices = (int(x) for x in schedstat.read().split())
                 with open(f"/proc/{pid}/task/{tid}/status") as status:
@@ -63,6 +65,8 @@ while not os.path.exists(stop):
                 "cpu_ms": on_cpu / 1e6,
                 "wait_ms": waited / 1e6,
                 "slices": slices,
+                "user_ms": user_ticks * 1000 / os.sysconf("SC_CLK_TCK"),
+                "system_ms": system_ticks * 1000 / os.sysconf("SC_CLK_TCK"),
                 "voluntary": int(fields.get("voluntary_ctxt_switches", "0")),
                 "involuntary": int(fields.get("nonvoluntary_ctxt_switches", "0")),
             }
