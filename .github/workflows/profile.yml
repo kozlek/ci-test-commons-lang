@@ -22,7 +22,7 @@ jobs:
           java-version: "21"
       - uses: Mergifyio/setup-cli@v1
         with:
-          mergify_cli_version: "2026.12.26"
+          mergify_cli_version: "2026.12.28"
       - name: Describe the runner
         run: |
           nproc
@@ -39,7 +39,7 @@ jobs:
       - name: Warm up, untimed
         run: |
           mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
-      - name: Profile the tests' CPU as is and through mergify, two pairs
+      - name: Profile the tests' CPU as is and through mergify, two pairs on CPU, two on the wall clock
         run: |
           cat > "$RUNNER_TEMP/measure.py" <<'EOF'
           import datetime, pathlib, re, sys, xml.etree.ElementTree as ElementTree
@@ -68,15 +68,17 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/profiles"
           i=0
-          for way in as-is mergify mergify as-is; do
+          for pass in as-is:cpu mergify:cpu mergify:cpu as-is:cpu as-is:wall mergify:wall mergify:wall as-is:wall; do
+            way=${pass%%:*}; event=${pass#*:}
+            interval=1ms; [ "$event" = wall ] && interval=5ms
             i=$((i + 1))
             command=(mvn --errors --batch-mode --no-transfer-progress -Ddoclint=all clean test
-              "-DsystemProperties=-agentpath:$RUNNER_TEMP/async-profiler/lib/libasyncProfiler.so=start,event=cpu,interval=1ms,threads,ann,collapsed,file=$RUNNER_TEMP/profiles/run-$i.collapsed")
+              "-DsystemProperties=-agentpath:$RUNNER_TEMP/async-profiler/lib/libasyncProfiler.so=start,event=$event,interval=$interval,threads,ann,collapsed,file=$RUNNER_TEMP/profiles/run-$i.collapsed")
             if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
             rm -f "$RUNNER_TEMP/stop"
             python3 .github/profile/sample.py "$RUNNER_TEMP/profiles/run-$i.json" "$RUNNER_TEMP/stop" &
             sampler=$!
-            echo "::group::run $i, $way"
+            echo "::group::run $i, $way ($event)"
             start=$(date +%s.%N)
             "${run[@]}" 2>&1 | tee "$RUNNER_TEMP/profiles/run-$i.log"
             status=${PIPESTATUS[0]}
@@ -86,7 +88,7 @@ jobs:
             wait "$sampler"
             read -r surefire tests < <(python3 "$RUNNER_TEMP/measure.py" "$RUNNER_TEMP/profiles/run-$i.log")
             step=$(python3 -c "print(f'{$end - $start:.1f}')")
-            echo "run $i, $way: step $step s, surefire $surefire s, $tests tests, exit $status"
+            echo "run $i, $way ($event): step $step s, surefire $surefire s, $tests tests, exit $status"
             python3 .github/profile/summarize.py "$RUNNER_TEMP/profiles/run-$i.json" "$tests"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
