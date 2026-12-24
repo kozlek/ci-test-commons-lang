@@ -60,7 +60,7 @@ jobs:
           java-version: "21"
       - uses: Mergifyio/setup-cli@v1
         with:
-          mergify_cli_version: "2026.12.28"
+          mergify_cli_version: "2026.12.29"
       - name: Run the tests
         run: |
           mergify ci test -- mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
