@@ -1,0 +1,86 @@
+name: probe, 2026.12.30 against 2026.12.31
+
+on:
+  push:
+    branches: [probe-ab]
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MAVEN_OPTS: -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss.SSS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install both releases
+        run: |
+          for v in 2026.12.30 2026.12.31; do
+            python3 -m venv "$RUNNER_TEMP/v$v"
+            "$RUNNER_TEMP/v$v/bin/pip" install -q "mergify-cli==$v"
+            "$RUNNER_TEMP/v$v/bin/mergify" --version
+          done
+      - name: Warm up, untimed
+        run: mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
+      - name: Run the tests through each release, four times each
+        run: |
+          cat > "$RUNNER_TEMP/measure.py" <<'EOF'
+          import datetime, re, sys
+
+          def at(text):
+              return datetime.datetime.strptime(text, "%H:%M:%S.%f")
+
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          stamp = re.compile(r"^(\d\d:\d\d:\d\d\.\d{3}) \[\w+\] (.*)")
+          surefire_start = first = last = surefire_end = maven_end = None
+          for line in lines:
+              match = stamp.match(line)
+              if not match:
+                  continue
+              moment, text = at(match.group(1)), match.group(2)
+              if surefire_start is not None and surefire_end is None and text.startswith("--- ") and not text.startswith("--- surefire:"):
+                  surefire_end = moment
+              if text.startswith("--- surefire:"):
+                  surefire_start = moment
+              if "Time elapsed:" in text and " -- in " in text and surefire_end is None:
+                  first = first or moment
+                  last = moment
+              if text.startswith("Total time:") or text.startswith("BUILD "):
+                  maven_end = moment
+          gap = lambda a, b: (b - a).total_seconds() % 86400 if a and b else float("nan")
+          print(f"{gap(surefire_start, surefire_end):.2f} {gap(surefire_start, first):.2f} {gap(first, last):.2f} {gap(last, surefire_end):.2f} {gap(surefire_end, maven_end):.2f}")
+          EOF
+          set +e
+          command=(mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all)
+          rows=()
+          failed=0
+          i=0
+          for v in 2026.12.30 2026.12.31 2026.12.31 2026.12.30 2026.12.31 2026.12.30 2026.12.30 2026.12.31; do
+            i=$((i + 1))
+            echo "::group::run $i, $v"
+            start=$(date +%s.%N)
+            "$RUNNER_TEMP/v$v/bin/mergify" ci test -- "${command[@]}" > "$RUNNER_TEMP/run-$i.log" 2>&1
+            status=$?
+            end=$(date +%s.%N)
+            tail -40 "$RUNNER_TEMP/run-$i.log"
+            echo "::endgroup::"
+            read -r surefire to_first tests_span after_last after_surefire < <(python3 "$RUNNER_TEMP/measure.py" "$RUNNER_TEMP/run-$i.log")
+            step=$(python3 -c "print(f'{$end - $start:.2f}')")
+            rows+=("| $i | $v | $step | $surefire | $to_first | $tests_span | $after_last | $after_surefire | $status |")
+            echo "run $i, $v: step $step s, surefire $surefire s (to first class $to_first, first to last class $tests_span, last class to surefire end $after_last), surefire end to maven end $after_surefire s, exit $status"
+            [ "$status" = 0 ] || failed=1
+          done
+          {
+            echo "| Run | Release | Step | Surefire | To first class | First to last class | Last class to surefire end | Surefire end to Maven end | Exit |"
+            echo "| -- | -- | -- | -- | -- | -- | -- | -- | -- |"
+            printf '%s\n' "${rows[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
