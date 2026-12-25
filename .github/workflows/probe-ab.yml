@@ -1,8 +1,9 @@
-name: probe, 2026.12.30 against 2026.12.31
+name: probe, as is against 2026.12.30 and 2026.12.31
 
 on:
   push:
     branches: [probe-ab]
+  workflow_dispatch:
 
 jobs:
   ab:
@@ -28,9 +29,15 @@ jobs:
             "$RUNNER_TEMP/v$v/bin/pip" install -q "mergify-cli==$v"
             "$RUNNER_TEMP/v$v/bin/mergify" --version
           done
+      - name: Describe the runner
+        run: |
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+          free -m
+          [ -x /usr/bin/time ] || sudo apt-get install -y -qq time
       - name: Warm up, untimed
         run: mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
-      - name: Run the tests through each release, four times each
+      - name: Run the tests as is and through each release, three times each
         run: |
           cat > "$RUNNER_TEMP/measure.py" <<'EOF'
           import datetime, re, sys
@@ -63,24 +70,26 @@ jobs:
           rows=()
           failed=0
           i=0
-          for v in 2026.12.30 2026.12.31 2026.12.31 2026.12.30 2026.12.31 2026.12.30 2026.12.30 2026.12.31; do
+          for v in as-is 2026.12.30 2026.12.31 2026.12.31 as-is 2026.12.30 2026.12.30 2026.12.31 as-is; do
             i=$((i + 1))
             echo "::group::run $i, $v"
             start=$(date +%s.%N)
-            "$RUNNER_TEMP/v$v/bin/mergify" ci test -- "${command[@]}" > "$RUNNER_TEMP/run-$i.log" 2>&1
+            if [ "$v" = as-is ]; then run=("${command[@]}"); else run=("$RUNNER_TEMP/v$v/bin/mergify" ci test -- "${command[@]}"); fi
+            /usr/bin/time -f "%U %S" -o "$RUNNER_TEMP/cpu-$i.txt" "${run[@]}" > "$RUNNER_TEMP/run-$i.log" 2>&1
             status=$?
+            read -r user sys < "$RUNNER_TEMP/cpu-$i.txt"
             end=$(date +%s.%N)
             tail -40 "$RUNNER_TEMP/run-$i.log"
             echo "::endgroup::"
             read -r surefire to_first tests_span after_last after_surefire < <(python3 "$RUNNER_TEMP/measure.py" "$RUNNER_TEMP/run-$i.log")
             step=$(python3 -c "print(f'{$end - $start:.2f}')")
-            rows+=("| $i | $v | $step | $surefire | $to_first | $tests_span | $after_last | $after_surefire | $status |")
-            echo "run $i, $v: step $step s, surefire $surefire s (to first class $to_first, first to last class $tests_span, last class to surefire end $after_last), surefire end to maven end $after_surefire s, exit $status"
+            rows+=("| $i | $v | $step | $user | $sys | $surefire | $to_first | $tests_span | $after_last | $after_surefire | $status |")
+            echo "run $i, $v: step $step s, cpu user $user s sys $sys s, surefire $surefire s (to first class $to_first, first to last class $tests_span, last class to surefire end $after_last), surefire end to maven end $after_surefire s, exit $status"
             [ "$status" = 0 ] || failed=1
           done
           {
-            echo "| Run | Release | Step | Surefire | To first class | First to last class | Last class to surefire end | Surefire end to Maven end | Exit |"
-            echo "| -- | -- | -- | -- | -- | -- | -- | -- | -- |"
+            echo "| Run | Release | Step | CPU user | CPU sys | Surefire | To first class | First to last class | Last class to surefire end | Surefire end to Maven end | Exit |"
+            echo "| -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |"
             printf '%s\n' "${rows[@]}"
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
